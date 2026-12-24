@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import json
+import sys
+import time
 from datetime import datetime, timedelta
 from pathlib import Path
 
@@ -25,6 +27,8 @@ ETF_NAMES = {
     "159915": "创业板ETF",
 }
 DISCLAIMER = "份额变化为全市场净申赎代理，非国家队真实买入"
+SZSE_RETRY_ATTEMPTS = 3
+SZSE_RETRY_INTERVAL_SECONDS = 3
 
 
 def _extract(df: pd.DataFrame, codes: tuple[str, ...]) -> dict[str, float]:
@@ -60,24 +64,42 @@ def resolve_trade_date(max_lookback_days: int = 7) -> tuple[str, pd.DataFrame]:
     )
 
 
+def _fetch_szse_df() -> pd.DataFrame:
+    for attempt in range(1, SZSE_RETRY_ATTEMPTS + 1):
+        try:
+            df = ak.fund_etf_scale_szse()
+            if df is not None and not df.empty:
+                return df
+            raise RuntimeError("接口返回空 DataFrame")
+        except Exception as exc:
+            if attempt >= SZSE_RETRY_ATTEMPTS:
+                print(
+                    f"深交所 ETF 份额获取失败（已尝试 {SZSE_RETRY_ATTEMPTS} 次）：{exc}",
+                    file=sys.stderr,
+                )
+                return pd.DataFrame()
+            time.sleep(SZSE_RETRY_INTERVAL_SECONDS)
+    return pd.DataFrame()
+
+
 def fetch_shares(
     trade_date: str,
     sse_df: pd.DataFrame | None = None,
 ) -> dict[str, float]:
     if sse_df is None:
         sse_df = ak.fund_etf_scale_sse(date=trade_date)
-    szse_df = ak.fund_etf_scale_szse()
+    szse_df = _fetch_szse_df()
 
     shares: dict[str, float] = {}
     shares.update(_extract(sse_df, SSE_CODES))
     shares.update(_extract(szse_df, SZSE_CODES))
 
-    missing = [code for code in POOL if code not in shares]
+    missing = [code for code in SSE_CODES if code not in shares]
     if missing:
         raise RuntimeError(
-            f"{trade_date} 缺少以下 ETF 的份额数据：{', '.join(missing)}"
+            f"{trade_date} 缺少以下上交所 ETF 的份额数据：{', '.join(missing)}"
         )
-    return {code: shares[code] for code in POOL}
+    return {code: shares[code] for code in POOL if code in shares}
 
 
 def load_state() -> dict | None:
@@ -107,12 +129,15 @@ def format_report(
     shares: dict[str, float],
     prev_date: str,
     prev_shares: dict[str, float],
+    codes: tuple[str, ...] = POOL,
 ) -> str:
     lines = [f"ETF 份额变化（{prev_date} → {trade_date}）"]
     total_shares = 0.0
     total_delta = 0.0
 
-    for code in POOL:
+    for code in codes:
+        if code not in shares or code not in prev_shares:
+            continue
         current = shares[code]
         previous = prev_shares[code]
         delta = current - previous
@@ -140,9 +165,20 @@ def run() -> str:
         prefix = f"提示：{today} 的份额数据尚未发布，使用最近交易日 {trade_date}。\n"
 
     shares = fetch_shares(trade_date, sse_df)
+    szse_failed = "159915" not in shares
+    warning = ""
+    if szse_failed:
+        warning = "深交所份额获取失败，本次仅报告上交所 ETF\n"
+
     state = load_state()
 
     if state is None:
+        if szse_failed:
+            return (
+                f"{warning}{prefix}首次运行：深交所份额缺失，未写入基准，"
+                "下次运行将重试。\n"
+                f"注：{DISCLAIMER}。"
+            )
         save_state(trade_date, shares)
         return (
             f"{prefix}首次运行：已写入 {trade_date} 份额基准到 "
@@ -154,15 +190,19 @@ def run() -> str:
     prev_date = str(state["date"])
     prev_shares = {str(code): float(value) for code, value in state["shares"].items()}
 
-    missing = [code for code in POOL if code not in prev_shares]
+    report_codes = SSE_CODES if szse_failed else POOL
+    missing = [code for code in report_codes if code not in prev_shares]
     if missing:
         raise RuntimeError(
             f"基准文件缺少以下 ETF：{', '.join(missing)}，请删除 {STATE_PATH} 后重建基准"
         )
 
-    report = format_report(trade_date, shares, prev_date, prev_shares)
-    save_state(trade_date, shares)
-    return prefix + report
+    report = format_report(
+        trade_date, shares, prev_date, prev_shares, codes=report_codes
+    )
+    if not szse_failed:
+        save_state(trade_date, shares)
+    return warning + prefix + report
 
 
 def main() -> None:

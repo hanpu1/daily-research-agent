@@ -35,6 +35,7 @@ jobs:
         run: |
           python - <<'PY'
           import sys
+          import traceback
           from pathlib import Path
 
           sys.path.insert(0, str(Path("scripts").resolve()))
@@ -53,7 +54,14 @@ jobs:
               ("shareholder_benefit", shareholder_run),
               ("ic_basis", ic_run),
           ]:
-              text = run()
+              try:
+                  text = run()
+              except Exception as exc:
+                  traceback.print_exc()
+                  text = (
+                      f"【{name}】模块本次运行失败：{type(exc).__name__}: {exc}"
+                      "（不影响其他模块）"
+                  )
               if text:
                   texts.append(str(text).strip())
 
