@@ -9,8 +9,9 @@ DATA_URL = "https://hanpu1.github.io/cffex-basis/data/latest.json"
 TIMEOUT_SECONDS = 15
 TITLE = "IC贴水测算（中证500，分红矫正，代理数据）"
 FOOTER = (
-    "年化按365自然日、不扣无风险利率；分红为估算；"
-    "cffex-basis 数据，代理监测，非官方确认。"
+    "说明：矫正年化已扣期内估算分红；分位越高表示当前越贴水；"
+    "年化按365自然日、不扣无风险利率；"
+    "数据来自 cffex-basis，代理监测，非官方确认。"
 )
 
 
@@ -66,9 +67,9 @@ def run() -> str:
             code = str(contract.get("code") or "")
             lines.append(
                 f"{label} {code}："
-                f"corr_ann_365={_format_ann(contract.get('corr_ann_365'))}，"
-                f"raw_ann_365={_format_ann(contract.get('raw_ann_365'))}，"
-                f"hist_pct={_format_hist(contract.get('hist_pct'))}"
+                f"矫正年化{_format_ann(contract.get('corr_ann_365'))}｜"
+                f"未矫正{_format_ann(contract.get('raw_ann_365'))}｜"
+                f"近3年分位{_format_hist(contract.get('hist_pct'))}"
             )
 
         lines.append(FOOTER)
